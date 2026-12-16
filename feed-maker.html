@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monthly feed maker</title>
+<style>
+  body { margin:0; font-family: system-ui, "Segoe UI", Arial, sans-serif; background:#f4f6f8; color:#1d2430; line-height:1.5; }
+  main { max-width:760px; margin:0 auto; padding:24px 18px 40px; }
+  h1 { font-size:1.5rem; margin:0 0 4px; color:#1f3a5f; }
+  .sub { margin:0 0 20px; color:#5b6575; }
+  section { background:#fff; border:1px solid #dde3ea; border-radius:10px; padding:18px; margin:0 0 16px; }
+  h2 { font-size:1.05rem; margin:0 0 8px; }
+  label { display:block; font-weight:600; margin:0 0 4px; }
+  input[type=text] { width:100%; font-size:16px; padding:10px; border:1px solid #b8c2ce; border-radius:6px; }
+  button { font-size:16px; padding:12px 18px; border:0; border-radius:6px; background:#1f3a5f; color:#fff; font-weight:600; cursor:pointer; }
+  button:focus-visible, input:focus-visible { outline:3px solid #c88c28; outline-offset:2px; }
+  #result { white-space:pre-wrap; font-size:.95rem; }
+  .ok { color:#1d6b35; font-weight:600; }
+  .bad { color:#a32020; font-weight:600; }
+  code { background:#eef2f6; padding:1px 5px; border-radius:4px; overflow-wrap:anywhere; }
+  #fallback { display:none; }
+  table { border-collapse:collapse; width:100%; font-size:.9rem; margin-top:8px; }
+  td, th { border-bottom:1px solid #e5e9ee; padding:4px 6px; text-align:left; overflow-wrap:anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Monthly feed maker</h1>
+  <p class="sub">Writes the RSS feed for one month's folder. Nothing is uploaded; this runs on your computer.</p>
+
+  <section>
+    <h2>1. Site address (set once)</h2>
+    <label for="base">Your site's address</label>
+    <input type="text" id="base" placeholder="https://ACCOUNT.github.io/newsletter/">
+    <p class="sub" style="margin:6px 0 0">Remembered on this computer after the first time.</p>
+  </section>
+
+  <section id="picker">
+    <h2>2. Choose this month's folder</h2>
+    <p>Pick the folder inside <code>months</code>, for example <code>months\2027-02</code>. The feed maker lists every file in it and saves <code>feed.xml</code> and <code>index.html</code> into the same folder.</p>
+    <button id="choose" type="button">Choose month folder</button>
+  </section>
+
+  <section id="fallback">
+    <h2>2. Pick this month's files</h2>
+    <p>This browser can't save into a folder, so pick the files, then move the two downloaded files into the month folder.</p>
+    <label for="month">Month (YYYY-MM)</label>
+    <input type="text" id="month" placeholder="2027-02">
+    <p><input type="file" id="files" multiple></p>
+    <button id="make" type="button">Make feed</button>
+  </section>
+
+  <section>
+    <h2>3. Result</h2>
+    <div id="result">Nothing made yet.</div>
+    <div id="list"></div>
+  </section>
+</main>
+<script>
+{
+  // ---------- core: builds the files from a list of {name, size, lastModified} ----------
+  const MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+  const TYPES = { pdf:"application/pdf", png:"image/png", jpg:"image/jpeg", jpeg:"image/jpeg", gif:"image/gif", webp:"image/webp",
+                  doc:"application/msword", docx:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                  xlsx:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", pptx:"application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                  mp4:"video/mp4", txt:"text/plain" };
+  const SKIP = /^(feed\.xml|index\.html|desktop\.ini|thumbs\.db|\..*)$/i;
+
+  const esc = s => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+  const cdata = s => "<![CDATA[" + String(s).replace(/]]>/g, "]]]]><![CDATA[>") + "]]>";
+  const ext = n => (n.includes(".") ? n.split(".").pop() : "").toLowerCase();
+  const typeOf = n => TYPES[ext(n)] || "application/octet-stream";
+  const isImage = n => typeOf(n).startsWith("image/");
+  const titleOf = n => n.replace(/\.[^.]+$/, "").replace(/^\d{1,2}\s*[-._)]?\s+/, "").replace(/[_]+/g, " ").trim();
+  const rfc822 = ms => {
+    const d = new Date(ms);
+    const day = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getUTCDay()];
+    const mon = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][d.getUTCMonth()];
+    const p = n => String(n).padStart(2, "0");
+    return `${day}, ${p(d.getUTCDate())} ${mon} ${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())} GMT`;
+  };
+  const monthName = m => { const [y, mo] = m.split("-"); return MONTHS[Number(mo) - 1] + " " + y; };
+  const normBase = b => { b = b.trim(); return b.endsWith("/") ? b : b + "/"; };
+
+  function buildFeed(base, month, files, now) {
+    base = normBase(base);
+    const folder = base + "months/" + month + "/";
+    const list = files.filter(f => !SKIP.test(f.name)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const items = list.map((f, i) => {
+      const url = folder + encodeURIComponent(f.name);
+      const title = titleOf(f.name);
+      const html = isImage(f.name)
+        ? `<p><img src="${esc(url)}" alt="${esc(title)}" style="max-width:100%"/></p><p><a href="${esc(url)}">${esc(title)}</a></p>`
+        : `<p><a href="${esc(url)}">Open ${esc(title)}</a></p>`;
+      return [
+        "    <item>",
+        `      <title>${esc(title)}</title>`,
+        `      <link>${esc(url)}</link>`,
+        `      <guid isPermaLink="true">${esc(url)}</guid>`,
+        `      <pubDate>${rfc822(now - i * 60000)}</pubDate>`,
+        `      <description>${cdata(html)}</description>`,
+        `      <enclosure url="${esc(url)}" length="${f.size}" type="${typeOf(f.name)}"/>`,
+        isImage(f.name) ? `      <media:content url="${esc(url)}" type="${typeOf(f.name)}" medium="image"/>` : null,
+        "    </item>"
+      ].filter(Boolean).join("\n");
+    });
+    const title = "AMG Industries Employee Newsletter - " + monthName(month);
+    return [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">',
+      "  <channel>",
+      `    <title>${esc(title)}</title>`,
+      `    <link>${esc(folder)}</link>`,
+      `    <atom:link href="${esc(folder + "feed.xml")}" rel="self" type="application/rss+xml"/>`,
+      `    <description>${esc("Newsletter files for " + monthName(month) + ".")}</description>`,
+      "    <language>en-us</language>",
+      `    <lastBuildDate>${rfc822(now)}</lastBuildDate>`,
+      ...items,
+      "  </channel>",
+      "</rss>",
+      ""
+    ].join("\n");
+  }
+
+  function buildIndex(month, files) {
+    const list = files.filter(f => !SKIP.test(f.name)).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    const li = list.map(f => `    <li><a href="${esc(encodeURIComponent(f.name))}">${esc(titleOf(f.name))}</a></li>`).join("\n");
+    return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(monthName(month))} newsletter files</title>
+<style>body{font-family:system-ui,"Segoe UI",Arial,sans-serif;max-width:700px;margin:0 auto;padding:24px 16px;line-height:1.6}a{color:#1f3a5f}</style></head>
+<body>
+  <h1>${esc(monthName(month))} newsletter files</h1>
+  <ul>
+${li}
+  </ul>
+</body></html>
+`;
+  }
+
+  if (typeof module !== "undefined") { module.exports = { buildFeed, buildIndex }; }
+
+  // ---------- page wiring ----------
+  if (typeof document !== "undefined") {
+    const $ = id => document.getElementById(id);
+    const base = $("base"), result = $("result"), listEl = $("list");
+    try { base.value = localStorage.getItem("feedMakerBase") || ""; } catch (e) {}
+    base.addEventListener("change", () => { try { localStorage.setItem("feedMakerBase", base.value.trim()); } catch (e) {} });
+
+    const say = (msg, good) => { result.className = good ? "ok" : "bad"; result.textContent = msg; };
+    const needBase = () => {
+      const b = base.value.trim();
+      if (!/^https:\/\/[^\s]+$/.test(b)) { say("Type your site address in step 1 first. It starts with https://", false); base.focus(); return null; }
+      try { localStorage.setItem("feedMakerBase", b); } catch (e) {}
+      return b;
+    };
+    const showList = files => {
+      const rows = files.filter(f => !SKIP.test(f.name)).map(f => `<tr><td>${esc(f.name)}</td><td>${esc(typeOf(f.name))}</td><td>${(f.size/1024).toFixed(0)} KB</td></tr>`).join("");
+      listEl.innerHTML = rows ? `<table><thead><tr><th>File</th><th>Type</th><th>Size</th></tr></thead><tbody>${rows}</tbody></table>` : "";
+    };
+
+    if (window.showDirectoryPicker) {
+      $("choose").addEventListener("click", async () => {
+        const b = needBase(); if (!b) return;
+        let dir;
+        try { dir = await window.showDirectoryPicker({ mode: "readwrite" }); } catch (e) { return; }
+        const month = dir.name;
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) { say(`The folder is named "${month}". Name it like 2027-02 (year, dash, two-digit month) and choose it again.`, false); return; }
+        const files = [];
+        for await (const [name, h] of dir.entries()) {
+          if (h.kind !== "file" || SKIP.test(name)) continue;
+          const f = await h.getFile();
+          files.push({ name, size: f.size, lastModified: f.lastModified });
+        }
+        if (!files.length) { say("That folder has no files yet. Drop the month's files in, then choose it again.", false); return; }
+        const write = async (name, text) => { const fh = await dir.getFileHandle(name, { create: true }); const w = await fh.createWritable(); await w.write(text); await w.close(); };
+        await write("feed.xml", buildFeed(b, month, files, Date.now()));
+        await write("index.html", buildIndex(month, files));
+        showList(files);
+        say(`Done. Saved feed.xml and index.html in ${month} with ${files.length} file(s).\n\nFeed address for Employee Navigator:\n${normBase(b)}months/${month}/feed.xml`, true);
+      });
+    } else {
+      $("picker").style.display = "none";
+      $("fallback").style.display = "block";
+      $("make").addEventListener("click", () => {
+        const b = needBase(); if (!b) return;
+        const month = $("month").value.trim();
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) { say("Type the month like 2027-02.", false); return; }
+        const files = Array.from($("files").files).map(f => ({ name: f.name, size: f.size, lastModified: f.lastModified }));
+        if (!files.length) { say("Pick the month's files first.", false); return; }
+        const dl = (name, text, type) => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); };
+        dl("feed.xml", buildFeed(b, month, files, Date.now()), "application/rss+xml");
+        dl("index.html", buildIndex(month, files), "text/html");
+        showList(files);
+        say(`Downloaded feed.xml and index.html. Move both into the months\\${month} folder.\n\nFeed address for Employee Navigator:\n${normBase(b)}months/${month}/feed.xml`, true);
+      });
+    }
+  }
+}
+</script>
+</body>
+</html>
